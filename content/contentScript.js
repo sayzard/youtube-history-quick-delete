@@ -13,9 +13,10 @@
     ],
     RETRY_DELAYS: [100, 200, 500, 1000], // 지수 백오프
     MAX_RETRIES: 4,
-    // YouTube Shorts는 개별 기록 삭제를 지원하지 않아 임시 비활성화
-    // 지원 시작 시 true로 변경
-    SHORTS_DELETE_ENABLED: false
+    // Shorts 개별 기록 삭제 지원 여부
+    // YouTube가 Shorts 메뉴에도 '시청 기록에서 삭제'를 제공하므로 활성화
+    // (Shorts 셸프 아이템 + 일반 행으로 표시되는 Shorts 모두 대상)
+    SHORTS_DELETE_ENABLED: true
   };
 
   // SPA 라우팅 관리
@@ -211,8 +212,18 @@
     
   }
 
+  // 화면에 실제로 렌더링된 요소인지 확인
+  // (닫힌 메뉴의 항목도 DOM에 숨겨진 채 남아 있으므로 걸러내야 함)
+  function isRendered(el) {
+    return el.getClientRects().length > 0;
+  }
+
   // 메뉴 버튼 찾기 (개선된 버전)
   function findMenuButton(item) {
+    // 확장이 추가한 삭제 오버레이 버튼은 메뉴 버튼 후보에서 제외
+    const findButton = (root, selector) =>
+      Array.from(root.querySelectorAll(selector))
+        .find(el => !el.closest('.dh-delete-overlay')) || null;
     
     const selectors = [
       // 실제 구조 기반 셀렉터들 (Shorts와 일반 영상 모두)
@@ -250,7 +261,7 @@
     ];
 
     for (const selector of selectors) {
-      const button = utils.findElement(selector, item);
+      const button = findButton(item, selector);
       if (button) {
         return button;
       }
@@ -261,7 +272,7 @@
     let depth = 0;
     while (parent && depth < 3) {
       for (const selector of selectors) {
-        const button = utils.findElement(selector, parent);
+        const button = findButton(parent, selector);
         if (button) {
           return button;
         }
@@ -271,6 +282,23 @@
     }
     
     return null;
+  }
+
+  // 메뉴 항목 안의 실제 클릭 대상 찾기
+  // 새 시트 메뉴는 yt-list-item-view-model(role="presentation") 안에
+  // button[role="menuitem"]이 있으므로 내부 요소를 클릭해야 함
+  // (내부 요소 클릭은 상위로 버블링되므로 기존 구조에서도 동작)
+  function resolveMenuClickTarget(item) {
+    const inner = Array.from(item.querySelectorAll('[role="menuitem"], button'))
+      .find(isRendered);
+    return inner || item;
+  }
+
+  // 화면에 보이는 '시청 기록에서 삭제' 항목인지 확인
+  function isVisibleDeleteMenuItem(item) {
+    if (!isRendered(item)) return false;
+    const text = item.textContent.trim();
+    return CONFIG.DELETE_LABELS.some(label => text.includes(label));
   }
 
   // 메뉴 항목 찾기 (개선된 버전)
@@ -296,18 +324,17 @@
       'yt-list-view-model'
     ];
     
+    // 닫힌 메뉴(display: none)의 잔여 항목은 건너뛰고 현재 열린 메뉴만 대상으로 함
     for (const containerSelector of menuContainers) {
-      const container = document.querySelector(containerSelector);
-      if (container && container.style.display !== 'none') {
-        
+      const containers = document.querySelectorAll(containerSelector);
+
+      for (const container of containers) {
         for (const selector of simpleSelectors) {
           const items = container.querySelectorAll(selector);
-          
+
           for (const item of items) {
-            const text = item.textContent.trim();
-            
-            if (CONFIG.DELETE_LABELS.some(label => text.includes(label))) {
-              return item;
+            if (isVisibleDeleteMenuItem(item)) {
+              return resolveMenuClickTarget(item);
             }
           }
         }
@@ -319,10 +346,8 @@
       const items = document.querySelectorAll(selector);
       
       for (const item of items) {
-        const text = item.textContent.trim();
-        
-        if (CONFIG.DELETE_LABELS.some(label => text.includes(label))) {
-          return item;
+        if (isVisibleDeleteMenuItem(item)) {
+          return resolveMenuClickTarget(item);
         }
       }
     }
@@ -736,7 +761,11 @@
     const processedItems = new Set();
 
     // 배치 처리를 위한 배열
-    const itemsToProcess = [];
+    // 섹션처럼 여러 아이템을 감싸는 컨테이너는 개별 아이템보다 나중에 처리해야
+    // 썸네일 중복 오버레이 방지 로직이 개별 아이템에 오버레이를 붙여줌
+    const containerSelectors = new Set(['ytd-item-section-renderer']);
+    const leafItems = [];
+    const containerItems = [];
 
     for (const selector of selectors) {
       // Shorts 개별 삭제가 비활성화된 경우 Shorts 셀렉터 건너뜀
@@ -771,11 +800,18 @@
         // 실제로 썸네일이 있는 아이템인지 확인
         const thumbnail = findThumbnailContainer(item);
         if (thumbnail) {
-          itemsToProcess.push(item);
+          (containerSelectors.has(selector) ? containerItems : leafItems).push(item);
           processedItems.add(item);
         }
       }
     }
+
+    // 셀렉터 종류 순서가 아니라 문서(화면) 순서대로 처리
+    // 일반 영상, 쇼츠 셸프, 쇼츠 행이 섞여 있어도 맨 위 항목부터 버튼이 붙도록 함
+    leafItems.sort((a, b) =>
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1
+    );
+    const itemsToProcess = [...leafItems, ...containerItems];
 
     // 배치로 오버레이 추가 (requestIdleCallback 사용)
     if (itemsToProcess.length > 0) {

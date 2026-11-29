@@ -75,11 +75,12 @@ fi
 echo ""
 echo "🗜️  ZIP 파일 생성 중..."
 
-# 빌드 디렉토리로 이동하여 ZIP 생성
-cd "$BUILD_DIR"
-zip -r "${PACKAGE_NAME}.zip" "$PACKAGE_NAME" > /dev/null
+# 릴리스 디렉토리 안에서 ZIP 생성
+# (크롬 웹 스토어는 manifest.json이 ZIP 최상위에 있어야 하므로 상위 폴더를 넣지 않음)
+cd "$RELEASE_DIR"
+zip -r "../${PACKAGE_NAME}.zip" * > /dev/null
 
-cd ..
+cd - > /dev/null
 
 echo ""
 echo "✅ 릴리스 패키지 생성 완료!"
